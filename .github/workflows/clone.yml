@@ -27,3 +27,9 @@ jobs:
         run: |
           cd source
           git log -1
+
+      - name: Docker Info Version
+        run: |
+          docker --version
+          docker ps
+          docker images
