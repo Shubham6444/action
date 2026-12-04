@@ -1,0 +1,29 @@
+
+name: Clone GitHub Repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_url:
+        description: GitHub repository URL
+        required: true
+        type: string
+
+jobs:
+  clone:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clone Repository
+        run: |
+          git clone "${{ inputs.git_url }}" source
+
+      - name: Show Repository Files
+        run: |
+          cd source
+          ls -la
+
+      - name: Show Git Information
+        run: |
+          cd source
+          git log -1
