@@ -72,6 +72,7 @@ jobs:
       - name: Validate inputs
         id: meta
         env:
+          ENGINE_DIR: ${{ hashFiles('scripts/validate-input.js') != '' && '.' || 'dockerImageBuilder' }}
           GIT_URL: ${{ inputs.git_url }}
           APP_ID: ${{ inputs.app_id }}
           BUILD_ID: ${{ inputs.build_id }}
@@ -83,7 +84,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          node scripts/validate-input.js
+          if [[ ! -f "$ENGINE_DIR/scripts/validate-input.js" ]]; then
+            echo "::error::Build engine files are missing. Commit detect.js, production.js, sampleYml/ and scripts/ together on the workflow branch."
+            exit 1
+          fi
+          node "$ENGINE_DIR/scripts/validate-input.js"
 
           DOMAIN=amazonaws.com
           if [[ "$AWS_REGION" == cn-* ]]; then DOMAIN=amazonaws.com.cn; fi
@@ -110,7 +115,9 @@ jobs:
 
       - name: Detect application and prepare Docker build
         id: detect
-        run: node scripts/prepare-build.js source
+        env:
+          ENGINE_DIR: ${{ hashFiles('scripts/validate-input.js') != '' && '.' || 'dockerImageBuilder' }}
+        run: node "$ENGINE_DIR/scripts/prepare-build.js" source
 
       - name: Build image with Docker
         env:
@@ -215,13 +222,14 @@ jobs:
 
       - name: Extract runtime environment
         env:
+          ENGINE_DIR: ${{ hashFiles('scripts/validate-input.js') != '' && '.' || 'dockerImageBuilder' }}
           CALLBACK_SECRET: ${{ secrets.PF_BUILD_CALLBACK_SECRET }}
         run: |
           set -euo pipefail
 
           OUTPUT="$RUNNER_TEMP/pf-runtime-env.bin"
 
-          node scripts/extract-env.js source/.env "$OUTPUT"
+          node "$ENGINE_DIR/scripts/extract-env.js" source/.env "$OUTPUT"
           test -s "$OUTPUT"
 
       - name: Upload encrypted runtime environment artifact
@@ -316,6 +324,7 @@ jobs:
       - name: Notify PixelForge
         if: ${{ always() }}
         env:
+          ENGINE_DIR: ${{ hashFiles('scripts/validate-input.js') != '' && '.' || 'dockerImageBuilder' }}
           CALLBACK_URL: ${{ inputs.callback_url }}
           EXPECTED_CALLBACK_URL: ${{ vars.PF_BUILD_CALLBACK_URL }}
           CALLBACK_SECRET: ${{ secrets.PF_BUILD_CALLBACK_SECRET }}
@@ -340,8 +349,10 @@ jobs:
           node <<'NODE'
           const https = require("node:https");
           const fs = require("node:fs");
-          const { validateCallback } = require("./scripts/validate-input");
-          const { open } = require("./scripts/runtime-env");
+          const path = require("node:path");
+          const scripts = path.resolve(process.env.ENGINE_DIR, "scripts");
+          const { validateCallback } = require(path.join(scripts, "validate-input"));
+          const { open } = require(path.join(scripts, "runtime-env"));
 
           const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
