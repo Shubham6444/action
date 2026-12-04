@@ -1,35 +1,500 @@
-
-name: Clone GitHub Repository
+name: GitHub source to isolated ECR image
 
 on:
   workflow_dispatch:
     inputs:
       git_url:
-        description: GitHub repository URL
+        description: Public GitHub repository URL
         required: true
         type: string
 
+      app_id:
+        description: PixelForge app ID
+        required: true
+        type: string
+
+      build_id:
+        description: Unique immutable build ID
+        required: true
+        type: string
+
+      ecr_repository:
+        description: ECR repository path
+        required: true
+        type: string
+
+      aws_region:
+        description: AWS region
+        required: true
+        type: string
+
+      aws_account_id:
+        description: AWS account ID
+        required: true
+        type: string
+
+      callback_url:
+        description: PixelForge build completion endpoint
+        required: true
+        type: string
+
+      include_dotenv:
+        description: Import root .env into encrypted runtime settings
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.aws_account_id }}-${{ inputs.aws_region }}-${{ inputs.ecr_repository }}-${{ inputs.build_id }}
+  cancel-in-progress: false
+
 jobs:
-  clone:
-    runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      port: ${{ steps.detect.outputs.port }}
+      source_commit: ${{ steps.source.outputs.commit }}
+      strategy: ${{ steps.detect.outputs.strategy }}
+      app_type: ${{ steps.detect.outputs.type }}
 
     steps:
-      - name: Clone Repository
-        run: |
-          git clone "${{ inputs.git_url }}" source
+      - name: Checkout trusted build engine
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Show Repository Files
+      - name: Validate inputs
+        id: meta
+        env:
+          GIT_URL: ${{ inputs.git_url }}
+          APP_ID: ${{ inputs.app_id }}
+          BUILD_ID: ${{ inputs.build_id }}
+          ECR_REPOSITORY: ${{ inputs.ecr_repository }}
+          AWS_REGION: ${{ inputs.aws_region }}
+          AWS_ACCOUNT_ID: ${{ inputs.aws_account_id }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          EXPECTED_CALLBACK_URL: ${{ vars.PF_BUILD_CALLBACK_URL }}
         run: |
-          cd source
-          ls -la
+          set -euo pipefail
 
-      - name: Show Git Information
-        run: |
-          cd source
-          git log -1
+          node scripts/validate-input.js
 
-      - name: Docker Info Version
+          DOMAIN=amazonaws.com
+          if [[ "$AWS_REGION" == cn-* ]]; then DOMAIN=amazonaws.com.cn; fi
+          IMAGE="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.${DOMAIN}/${ECR_REPOSITORY}:${BUILD_ID}"
+
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Clone public GitHub repository
+        id: source
+        env:
+          GIT_URL: ${{ inputs.git_url }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
-          docker --version
-          docker ps
-          docker images
+          set -euo pipefail
+
+          git clone \
+            --depth 1 \
+            --filter=blob:none \
+            -- "$GIT_URL" source
+
+          COMMIT="$(git -C source rev-parse HEAD)"
+
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Detect application and prepare Docker build
+        id: detect
+        run: node scripts/prepare-build.js source
+
+      - name: Build image with Docker
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DOCKERFILE: ${{ steps.detect.outputs.dockerfile }}
+          DOCKER_BUILDKIT: "1"
+        run: |
+          set -euo pipefail
+          docker build --file "source/$DOCKERFILE" --tag "$IMAGE" source
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Verify AWS account
+        env:
+          EXPECTED_ACCOUNT: ${{ inputs.aws_account_id }}
+        run: |
+          set -euo pipefail
+
+          ACTUAL_ACCOUNT="$(aws sts get-caller-identity \
+            --query Account \
+            --output text)"
+
+          if [ "$ACTUAL_ACCOUNT" != "$EXPECTED_ACCOUNT" ]; then
+            echo "AWS account mismatch."
+            exit 1
+          fi
+
+      - name: Ensure ECR repository exists
+        env:
+          REPOSITORY: ${{ inputs.ecr_repository }}
+        run: |
+          set -euo pipefail
+
+          if ! response="$(aws ecr describe-repositories --repository-names "$REPOSITORY" 2>&1)"; then
+            if [[ "$response" != *RepositoryNotFoundException* ]]; then
+              printf '%s\n' "$response" >&2
+              exit 1
+            fi
+
+            if ! response="$(aws ecr create-repository --repository-name "$REPOSITORY" \
+              --image-scanning-configuration scanOnPush=true \
+              --image-tag-mutability IMMUTABLE 2>&1)"; then
+              if [[ "$response" != *RepositoryAlreadyExistsException* ]]; then
+                printf '%s\n' "$response" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push immutable image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+
+          docker push "$IMAGE"
+
+          echo "ECR image published."
+
+  # --------------------------------------------------
+  # 2. RUNTIME ENV JOB - NO APPLICATION EXECUTION
+  #    Runs after build so .env is read from the exact built commit.
+  # --------------------------------------------------
+
+  runtime-env:
+    needs: build
+    if: ${{ !cancelled() && inputs.include_dotenv && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout trusted build engine
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Clone source for environment extraction
+        env:
+          GIT_URL: ${{ inputs.git_url }}
+          COMMIT: ${{ needs.build.outputs.source_commit }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+
+          git clone \
+            --depth 1 \
+            --filter=blob:none \
+            -- "$GIT_URL" source
+
+          if [ -n "$COMMIT" ] && [ "$(git -C source rev-parse HEAD)" != "$COMMIT" ]; then
+            git -C source fetch --depth 1 origin "$COMMIT"
+            git -C source checkout --detach FETCH_HEAD
+          fi
+
+      - name: Extract runtime environment
+        env:
+          CALLBACK_SECRET: ${{ secrets.PF_BUILD_CALLBACK_SECRET }}
+        run: |
+          set -euo pipefail
+
+          OUTPUT="$RUNNER_TEMP/pf-runtime-env.bin"
+
+          node scripts/extract-env.js source/.env "$OUTPUT"
+          test -s "$OUTPUT"
+
+      - name: Upload encrypted runtime environment artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixelforge-runtime-env
+          path: ${{ runner.temp }}/pf-runtime-env.bin
+          if-no-files-found: error
+          retention-days: 1
+
+  # --------------------------------------------------
+  # 3. PUBLISH JOB - VERIFY IMAGE IN ECR
+  #    The image is pushed directly by the build job. This job is kept so
+  #    the job graph and callback contract (needs.publish.result) stay
+  #    unchanged. It confirms the pushed tag exists in ECR.
+  # --------------------------------------------------
+
+  publish:
+    needs: build
+    if: ${{ needs.build.result == 'success' }}
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Verify AWS account
+        env:
+          EXPECTED_ACCOUNT: ${{ inputs.aws_account_id }}
+        run: |
+          set -euo pipefail
+
+          ACTUAL_ACCOUNT="$(aws sts get-caller-identity \
+            --query Account \
+            --output text)"
+
+          if [ "$ACTUAL_ACCOUNT" != "$EXPECTED_ACCOUNT" ]; then
+            echo "AWS account mismatch."
+            exit 1
+          fi
+
+      - name: Verify image published to ECR
+        env:
+          REPOSITORY: ${{ inputs.ecr_repository }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          set -euo pipefail
+
+          aws ecr describe-images \
+            --repository-name "$REPOSITORY" \
+            --image-ids imageTag="$BUILD_ID" >/dev/null
+
+          echo "ECR image verified."
+
+  # --------------------------------------------------
+  # 4. CALLBACK JOB
+  # --------------------------------------------------
+
+  callback:
+    needs:
+      - build
+      - runtime-env
+      - publish
+
+    if: ${{ always() }}
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout trusted build engine
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download runtime environment
+        if: ${{ inputs.include_dotenv && needs.runtime-env.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: pixelforge-runtime-env
+          path: ${{ runner.temp }}/runtime-env
+
+      - name: Notify PixelForge
+        if: ${{ always() }}
+        env:
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          EXPECTED_CALLBACK_URL: ${{ vars.PF_BUILD_CALLBACK_URL }}
+          CALLBACK_SECRET: ${{ secrets.PF_BUILD_CALLBACK_SECRET }}
+
+          APP_ID: ${{ inputs.app_id }}
+          BUILD_ID: ${{ inputs.build_id }}
+
+          IMAGE: ${{ needs.build.outputs.image }}
+          APP_PORT: ${{ needs.build.outputs.port }}
+          SOURCE_COMMIT: ${{ needs.build.outputs.source_commit }}
+
+          BUILD_RESULT: ${{ needs.build.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          ENV_RESULT: ${{ needs.runtime-env.result }}
+
+          INCLUDE_DOTENV: ${{ inputs.include_dotenv }}
+          ENV_FILE: ${{ runner.temp }}/runtime-env/pf-runtime-env.bin
+
+        run: |
+          set -euo pipefail
+
+          node <<'NODE'
+          const https = require("node:https");
+          const fs = require("node:fs");
+          const { validateCallback } = require("./scripts/validate-input");
+          const { open } = require("./scripts/runtime-env");
+
+          const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+          function post(url, body, secret) {
+            return new Promise((resolve, reject) => {
+              const req = https.request(url, {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "content-length": Buffer.byteLength(body),
+                  authorization: `Bearer ${secret}`
+                },
+                timeout: 15000
+              }, res => {
+                let response = "";
+
+                res.setEncoding("utf8");
+
+                res.on("data", chunk => {
+                  if (response.length < 2000) response += chunk;
+                });
+
+                res.on("end", () => {
+                  resolve({ status: res.statusCode, body: response });
+                });
+              });
+
+              req.on("timeout", () => {
+                req.destroy(new Error("Callback timed out"));
+              });
+
+              req.on("error", reject);
+
+              req.end(body);
+            });
+          }
+
+          async function main() {
+            const url = validateCallback(process.env.CALLBACK_URL, process.env.EXPECTED_CALLBACK_URL);
+
+            if (!process.env.CALLBACK_SECRET) {
+              throw new Error("PF_BUILD_CALLBACK_SECRET is missing");
+            }
+
+            const buildSucceeded =
+              process.env.BUILD_RESULT === "success";
+
+            const publishSucceeded =
+              process.env.PUBLISH_RESULT === "success";
+
+            const succeeded =
+              buildSucceeded && publishSucceeded;
+
+            const wantsDotEnv = process.env.INCLUDE_DOTENV === "true";
+
+            let environment = {};
+            let importedDotEnv = false;
+            let envFailed = false;
+
+            if (succeeded && wantsDotEnv) {
+              if (
+                process.env.ENV_RESULT === "success" &&
+                fs.existsSync(process.env.ENV_FILE)
+              ) {
+                try {
+                  const parsed = open(
+                    fs.readFileSync(process.env.ENV_FILE), process.env.CALLBACK_SECRET
+                  );
+
+                  if (
+                    parsed &&
+                    typeof parsed === "object" &&
+                    !Array.isArray(parsed)
+                  ) {
+                    environment = parsed;
+                    importedDotEnv = true;
+                  } else {
+                    envFailed = true;
+                  }
+                } catch {
+                  envFailed = true;
+                }
+              } else {
+                envFailed = true;
+              }
+            }
+
+            const error = succeeded
+              ? (
+                  envFailed
+                    ? "Image published, but runtime environment import failed."
+                    : ""
+                )
+              : `Build result: ${process.env.BUILD_RESULT}; publish result: ${process.env.PUBLISH_RESULT}`;
+
+            const body = JSON.stringify({
+              appId: process.env.APP_ID,
+              buildId: process.env.BUILD_ID,
+
+              status: succeeded ? "succeeded" : "failed",
+
+              image: succeeded ? process.env.IMAGE || "" : "",
+
+              port: Number(process.env.APP_PORT) || 8080,
+
+              sourceCommit: process.env.SOURCE_COMMIT || "",
+
+              environment: succeeded ? environment : {},
+
+              importedDotEnv: succeeded && wantsDotEnv && importedDotEnv,
+
+              error
+            });
+
+            const attempts = 4;
+
+            for (let attempt = 1; attempt <= attempts; attempt++) {
+              let retryable = true;
+
+              try {
+                const res = await post(
+                  url,
+                  body,
+                  process.env.CALLBACK_SECRET
+                );
+
+                if (res.status >= 200 && res.status < 300) {
+                  console.log("PixelForge callback delivered.");
+                  return;
+                }
+
+                console.error(
+                  `PixelForge callback HTTP ${res.status}`
+                );
+
+                retryable =
+                  res.status >= 500 ||
+                  res.status === 429 ||
+                  res.status === 408;
+              } catch (err) {
+                console.error(`Callback attempt ${attempt} failed: ${err.message}`);
+              }
+
+              if (!retryable || attempt === attempts) break;
+
+              await sleep(2000 * 2 ** (attempt - 1));
+            }
+
+            process.exitCode = 1;
+          }
+
+          main().catch(err => {
+            console.error(err.message);
+            process.exit(1);
+          });
+          NODE
