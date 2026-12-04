@@ -1,0 +1,8 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: {{dockerfile}}
+    init: true
+    restart: unless-stopped
+{{serviceSettings}}
