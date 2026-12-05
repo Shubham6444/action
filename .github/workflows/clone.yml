@@ -1,24 +1,77 @@
 
-name: Fast Windows Runner
+name: Windows RDP Lab
 
 on:
   workflow_dispatch:
+    inputs:
+      session_name:
+        description: "Windows test session name"
+        required: true
+        default: "Windows RDP Lab"
+        type: string
 
 jobs:
   windows:
+    name: Windows Environment
     runs-on: windows-latest
     timeout-minutes: 10
 
     steps:
-      - name: Windows Ready
+      - name: Initialize Windows
         shell: pwsh
         run: |
-          Write-Host "Windows Ready"
-          Write-Host "OS:"
-          [System.Environment]::OSVersion.VersionString
+          Write-Host "================================"
+          Write-Host " WINDOWS RDP TEST LAB"
+          Write-Host "================================"
+          Write-Host "Session: ${{ inputs.session_name }}"
+          Write-Host "OS: Windows Latest"
 
-          Write-Host "Node:"
-          node -v
+      - name: Generate Test Credentials
+        id: credentials
+        shell: pwsh
+        run: |
+          $username = "LabUser"
+          $password = [Convert]::ToBase64String(
+            [Security.Cryptography.RandomNumberGenerator]::GetBytes(24)
+          )
 
-          Write-Host "Git:"
-          git --version
+          "LAB_USERNAME=$username" >> $env:GITHUB_ENV
+          "LAB_PASSWORD=$password" >> $env:GITHUB_ENV
+
+          Write-Host "Test username generated."
+
+      - name: Show Windows Information
+        shell: pwsh
+        run: |
+          Get-ComputerInfo |
+            Select-Object WindowsProductName,
+                          WindowsVersion,
+                          OsBuildNumber,
+                          OsArchitecture |
+            Format-List
+
+      - name: Show Test Login Information
+        shell: pwsh
+        run: |
+          Write-Host "================================"
+          Write-Host " TEST LOGIN INFORMATION"
+          Write-Host "================================"
+          Write-Host "Username: $env:LAB_USERNAME"
+          Write-Host "Password: [MASKED]"
+          Write-Host "RDP Host: Not configured"
+          Write-Host "RDP Port: Not configured"
+          Write-Host "================================"
+
+      - name: Show System Resources
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption,
+                          TotalVisibleMemorySize,
+                          FreePhysicalMemory |
+            Format-List
+
+      - name: Complete
+        shell: pwsh
+        run: |
+          Write-Host "Windows test environment completed."
