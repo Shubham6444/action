@@ -1,3 +1,15 @@
+name: Clone
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  tailscale:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Install Tailscale
         shell: pwsh
@@ -5,37 +17,21 @@
           $ErrorActionPreference = 'Stop'
           $msi = Join-Path $env:RUNNER_TEMP 'tailscale.msi'
 
-          Invoke-WebRequest `
-            -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' `
-            -OutFile $msi
+          Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' -OutFile $msi
 
-          $p = Start-Process msiexec.exe `
-            -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') `
-            -Wait -PassThru
-
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
           if ($p.ExitCode -notin 0, 3010) {
             throw "Tailscale installer failed: $($p.ExitCode)"
           }
 
           $exe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+          if (-not (Test-Path $exe)) { throw "Tailscale executable not found at $exe" }
 
-          if (-not (Test-Path $exe)) {
-            throw "Tailscale executable not found at $exe"
-          }
-
-          "TAILSCALE_EXE=$exe" |
-            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TAILSCALE_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           $svc = Get-Service -Name Tailscale -ErrorAction Stop
-
-          if ($svc.Status -ne 'Running') {
-            Start-Service Tailscale
-          }
-
-          $svc.WaitForStatus(
-            'Running',
-            [TimeSpan]::FromSeconds(30)
-          )
+          if ($svc.Status -ne 'Running') { Start-Service Tailscale }
+          $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
 
           Write-Host "Tailscale installed: $exe"
 
@@ -45,48 +41,32 @@
           TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if (-not $env:TS_AUTHKEY) { throw "TS_AUTHKEY secret is missing" }
 
-          if (-not $env:TS_AUTHKEY) {
-            throw "TS_AUTHKEY secret is missing"
-          }
-
-          $tailscaleArgs = @(
-            'up'
-            "--auth-key=$env:TS_AUTHKEY"
-            '--hostname=github-windows-lab'
-            '--unattended'
+          $tsArgs = @(
+            'up',
+            "--auth-key=$env:TS_AUTHKEY",
+            '--hostname=github-windows-lab',
+            '--unattended',
             '--accept-dns=false'
           )
 
           $ok = $false
-
           foreach ($i in 1..5) {
-            & $env:TAILSCALE_EXE @tailscaleArgs
-
-            if ($LASTEXITCODE -eq 0) {
-              $ok = $true
-              break
-            }
-
+            & $env:TAILSCALE_EXE @tsArgs
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
             Write-Host "Attempt $i failed, retrying..."
             Start-Sleep -Seconds 5
           }
+          if (-not $ok) { throw "Tailscale authentication failed" }
 
-          if (-not $ok) {
-            throw "Tailscale authentication failed"
-          }
-
-          Write-Host "=== TAILSCALE STATUS ==="
           & $env:TAILSCALE_EXE status
-
-          Write-Host "=== TAILSCALE IP ==="
           & $env:TAILSCALE_EXE ip -4
 
-      - name: Tailscale Logout
+      - name: Tailscale logout
         if: always()
         shell: pwsh
         run: |
           if ($env:TAILSCALE_EXE -and (Test-Path $env:TAILSCALE_EXE)) {
             & $env:TAILSCALE_EXE logout
-            Write-Host "Tailscale logout completed"
           }
