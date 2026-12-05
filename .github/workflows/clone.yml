@@ -6,7 +6,7 @@ on:
 jobs:
   tailscale:
     runs-on: windows-latest
-    timeout-minutes: 360   # GitHub hosted runner ki max limit
+    timeout-minutes: 360
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,13 +43,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if (-not $env:RDP_PASSWORD) { throw "RDP_PASSWORD secret is missing" }
 
-          # RDP on
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
           Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
           Set-Service -Name TermService -StartupType Automatic
           Start-Service -Name TermService
 
-          # runneradmin ka password set karo (RDP login ke liye)
           $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
           Set-LocalUser -Name 'runneradmin' -Password $secure
 
@@ -63,9 +61,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if (-not $env:TS_AUTHKEY) { throw "TS_AUTHKEY secret is missing" }
 
+          $key = $env:TS_AUTHKEY.Trim()
+          if ($key -notmatch '^tskey-') {
+            throw "TS_AUTHKEY galat format mein hai (tskey-auth-... se start hona chahiye)"
+          }
+
           $tsArgs = @(
             'up',
-            "--auth-key=$env:TS_AUTHKEY",
+            "--auth-key=$key",
             '--hostname=github-windows-lab',
             '--unattended',
             '--accept-dns=false'
@@ -84,7 +87,7 @@ jobs:
           $ip = & $env:TAILSCALE_EXE ip -4
           Write-Host "RDP connect karo: $ip  (user: runneradmin)"
 
-      - name: Keep alive (RDP session chalu rakho)
+      - name: Keep alive
         shell: pwsh
         run: |
           Write-Host "Job alive hai. Band karne ke liye workflow run ko Cancel karo."
