@@ -1,63 +1,24 @@
 
-name: Windows Latest Environment
+name: Fast Windows Runner
 
 on:
   workflow_dispatch:
-    inputs:
-      session_name:
-        description: "Session name"
-        required: true
-        default: "Windows Desktop"
-        type: string
-
-      install_tools:
-        description: "Install development tools"
-        required: true
-        default: true
-        type: boolean
 
 jobs:
   windows:
-    name: Windows Environment
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
 
     steps:
-      - name: Show Session
+      - name: Windows Ready
         shell: pwsh
         run: |
-          Write-Host "Windows Session Started"
-          Write-Host "Session: ${{ inputs.session_name }}"
+          Write-Host "Windows Ready"
+          Write-Host "OS:"
+          [System.Environment]::OSVersion.VersionString
 
-      - name: Show Windows OS
-        shell: pwsh
-        run: |
-          Get-ComputerInfo |
-            Select-Object WindowsProductName,
-                          WindowsVersion,
-                          OsBuildNumber,
-                          OsArchitecture
+          Write-Host "Node:"
+          node -v
 
-      - name: Show System Resources
-        shell: pwsh
-        run: |
-          Get-CimInstance Win32_Processor |
-            Select-Object Name, NumberOfCores
-
-          Get-CimInstance Win32_OperatingSystem |
-            Select-Object TotalVisibleMemorySize,
-                          FreePhysicalMemory
-
-      - name: Install Development Tools
-        if: ${{ inputs.install_tools }}
-        shell: pwsh
-        run: |
-          winget --version
+          Write-Host "Git:"
           git --version
-          node --version
-          npm --version
-
-      - name: Complete
-        shell: pwsh
-        run: |
-          Write-Host "Windows environment ready!"
