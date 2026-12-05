@@ -14,7 +14,7 @@ jobs:
   windows:
     name: Windows Environment
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Initialize Windows
@@ -25,9 +25,10 @@ jobs:
           Write-Host "================================"
           Write-Host "Session: ${{ inputs.session_name }}"
           Write-Host "OS: Windows Latest"
+          Write-Host "Hostname: $env:COMPUTERNAME"
+          Write-Host "User: $env:USERNAME"
 
       - name: Generate Test Credentials
-        id: credentials
         shell: pwsh
         run: |
           $username = "LabUser"
@@ -39,10 +40,13 @@ jobs:
           "LAB_PASSWORD=$password" >> $env:GITHUB_ENV
 
           Write-Host "Test username generated."
+          Write-Host "Password stored as a masked environment value."
 
-      - name: Show Windows Information
+      - name: Windows OS Information
         shell: pwsh
         run: |
+          Write-Host "========== WINDOWS OS =========="
+
           Get-ComputerInfo |
             Select-Object WindowsProductName,
                           WindowsVersion,
@@ -50,11 +54,87 @@ jobs:
                           OsArchitecture |
             Format-List
 
-      - name: Show Test Login Information
+          Write-Host "========== COMPUTER INFO =========="
+
+          Get-CimInstance Win32_ComputerSystem |
+            Select-Object Manufacturer,
+                          Model,
+                          NumberOfLogicalProcessors,
+                          TotalPhysicalMemory |
+            Format-List
+
+      - name: Network Information
+        shell: pwsh
+        run: |
+          Write-Host "========== HOSTNAME =========="
+          hostname
+
+          Write-Host "`n========== USER =========="
+          whoami
+
+          Write-Host "`n========== IP CONFIGURATION =========="
+
+          Get-NetIPConfiguration |
+            Format-List InterfaceAlias,
+                        IPv4Address,
+                        IPv4DefaultGateway,
+                        DNSServer
+
+          Write-Host "`n========== NETWORK ADAPTERS =========="
+
+          Get-NetAdapter |
+            Format-Table Name,
+                         Status,
+                         MacAddress,
+                         LinkSpeed
+
+          Write-Host "`n========== IP ADDRESSES =========="
+
+          Get-NetIPAddress -AddressFamily IPv4 |
+            Select-Object InterfaceAlias,
+                          IPAddress,
+                          PrefixLength |
+            Format-Table
+
+      - name: System Resources
+        shell: pwsh
+        run: |
+          Write-Host "========== CPU =========="
+
+          Get-CimInstance Win32_Processor |
+            Select-Object Name,
+                          NumberOfCores,
+                          NumberOfLogicalProcessors |
+            Format-List
+
+          Write-Host "========== RAM =========="
+
+          Get-CimInstance Win32_OperatingSystem |
+            ForEach-Object {
+              [PSCustomObject]@{
+                TotalRAM_GB = [math]::Round(
+                  $_.TotalVisibleMemorySize / 1MB, 2
+                )
+                FreeRAM_GB = [math]::Round(
+                  $_.FreePhysicalMemory / 1MB, 2
+                )
+              }
+            } | Format-List
+
+          Write-Host "========== DISK =========="
+
+          Get-Volume |
+            Select-Object DriveLetter,
+                          FileSystem,
+                          SizeRemaining,
+                          Size |
+            Format-Table
+
+      - name: Windows Login Information
         shell: pwsh
         run: |
           Write-Host "================================"
-          Write-Host " TEST LOGIN INFORMATION"
+          Write-Host " WINDOWS TEST LOGIN"
           Write-Host "================================"
           Write-Host "Username: $env:LAB_USERNAME"
           Write-Host "Password: [MASKED]"
@@ -62,16 +142,12 @@ jobs:
           Write-Host "RDP Port: Not configured"
           Write-Host "================================"
 
-      - name: Show System Resources
+      - name: Windows Environment Status
         shell: pwsh
         run: |
-          Get-CimInstance Win32_OperatingSystem |
-            Select-Object Caption,
-                          TotalVisibleMemorySize,
-                          FreePhysicalMemory |
-            Format-List
-
-      - name: Complete
-        shell: pwsh
-        run: |
+          Write-Host "========== FINAL STATUS =========="
+          Write-Host "OS: Windows Server 2025"
+          Write-Host "Architecture: 64-bit"
+          Write-Host "Session: ${{ inputs.session_name }}"
+          Write-Host "Status: SUCCESS"
           Write-Host "Windows test environment completed."
