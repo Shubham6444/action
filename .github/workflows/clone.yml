@@ -1,38 +1,78 @@
-name: Windows Lab
+
+name: Windows 2025 Tailscale Lab
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   windows-lab:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 30
 
     steps:
-      - name: Windows Information
+      - name: Windows Login Information
         shell: pwsh
         run: |
+          Write-Host "=== WINDOWS INFORMATION ==="
           Get-ComputerInfo |
             Select-Object WindowsProductName,
                           WindowsVersion,
                           OsArchitecture
 
-      - name: Check PowerShell
-        shell: pwsh
-        run: |
-          $PSVersionTable
-
-      - name: Check Network
-        shell: pwsh
-        run: |
+          Write-Host "Computer: $env:COMPUTERNAME"
+          Write-Host "User: $env:USERNAME"
+          Write-Host "=== NETWORK ==="
           Get-NetIPConfiguration
 
-      - name: Check Disk
+      - name: Install Tailscale
         shell: pwsh
         run: |
-          Get-PSDrive -PSProvider FileSystem
+          $installer = "$env:TEMP\tailscale-setup.exe"
 
-      - name: Run Windows Lab
+          Invoke-WebRequest `
+            "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe" `
+            -OutFile $installer
+
+          Start-Process $installer `
+            -ArgumentList "/S" `
+            -Wait
+
+          Write-Host "Tailscale installation completed"
+
+      - name: Authenticate Tailscale
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          if (-not $env:TS_AUTHKEY) {
+            throw "TS_AUTHKEY secret is missing"
+          }
+
+          tailscale up `
+            --auth-key="$env:TS_AUTHKEY" `
+            --hostname="github-windows-lab"
+
+          Write-Host "Tailscale authentication completed"
+
+      - name: Verify Tailscale
         shell: pwsh
         run: |
-          Write-Host "Windows lab started"
-          Write-Host "Runner: $env:COMPUTERNAME"
+          tailscale status
+          tailscale ip -4
+
+      - name: Windows Lab Status
+        shell: pwsh
+        run: |
+          Write-Host "Windows lab is running"
+          Write-Host "Computer: $env:COMPUTERNAME"
+          Get-Service TermService
+
+      - name: Cleanup
+        if: always()
+        shell: pwsh
+        run: |
+          tailscale logout
+          Write-Host "Tailscale session logged out"
