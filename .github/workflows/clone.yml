@@ -62,9 +62,10 @@ jobs:
           if (-not $env:TS_AUTHKEY) { throw "TS_AUTHKEY secret is missing" }
 
           $key = $env:TS_AUTHKEY.Trim()
-          if ($key -notmatch '^tskey-') {
+          if ($key -notmatch '^tskey-(auth|client)-') {
             throw "TS_AUTHKEY galat format mein hai (tskey-auth-... se start hona chahiye)"
           }
+          Write-Host "Key length: $($key.Length) chars"
 
           $tsArgs = @(
             'up',
@@ -76,8 +77,12 @@ jobs:
 
           $ok = $false
           foreach ($i in 1..5) {
-            & $env:TAILSCALE_EXE @tsArgs
+            $out = & $env:TAILSCALE_EXE @tsArgs 2>&1 | Out-String
+            Write-Host $out
             if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            if ($out -match 'invalid key') {
+              throw "Key Tailscale ne reject ki (expired/revoked/leaked). Nayi key banao aur TS_AUTHKEY secret update karo."
+            }
             Write-Host "Attempt $i failed, retrying..."
             Start-Sleep -Seconds 5
           }
