@@ -2,11 +2,11 @@ name: Clone
 
 on:
   workflow_dispatch:
-  push:
 
 jobs:
   tailscale:
     runs-on: windows-latest
+    timeout-minutes: 360   # GitHub hosted runner ki max limit
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,6 +35,26 @@ jobs:
 
           Write-Host "Tailscale installed: $exe"
 
+      - name: Enable RDP
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:RDP_PASSWORD) { throw "RDP_PASSWORD secret is missing" }
+
+          # RDP on
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
+          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+          Set-Service -Name TermService -StartupType Automatic
+          Start-Service -Name TermService
+
+          # runneradmin ka password set karo (RDP login ke liye)
+          $secure = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          Set-LocalUser -Name 'runneradmin' -Password $secure
+
+          Write-Host "RDP enabled (user: runneradmin)"
+
       - name: Authenticate Tailscale
         shell: pwsh
         env:
@@ -61,12 +81,15 @@ jobs:
           if (-not $ok) { throw "Tailscale authentication failed" }
 
           & $env:TAILSCALE_EXE status
-          & $env:TAILSCALE_EXE ip -4
+          $ip = & $env:TAILSCALE_EXE ip -4
+          Write-Host "RDP connect karo: $ip  (user: runneradmin)"
 
-      - name: Tailscale logout
-        if: always()
+      - name: Keep alive (RDP session chalu rakho)
         shell: pwsh
         run: |
-          if ($env:TAILSCALE_EXE -and (Test-Path $env:TAILSCALE_EXE)) {
-            & $env:TAILSCALE_EXE logout
+          Write-Host "Job alive hai. Band karne ke liye workflow run ko Cancel karo."
+          while ($true) {
+            Start-Sleep -Seconds 60
+            $ip = & $env:TAILSCALE_EXE ip -4
+            Write-Host "$(Get-Date -Format 'HH:mm:ss') alive | Tailscale IP: $ip"
           }
