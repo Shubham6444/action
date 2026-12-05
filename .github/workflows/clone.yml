@@ -65,7 +65,14 @@ jobs:
           if ($key -notmatch '^tskey-(auth|client)-') {
             throw "TS_AUTHKEY galat format mein hai (tskey-auth-... se start hona chahiye)"
           }
+
+          $keyId = $key.Split('-')[2]
           Write-Host "Key length: $($key.Length) chars"
+          Write-Host "Key ID: $keyId"
+
+          if ($keyId -eq 'kw58E9itiC11CNTRL') {
+            throw "Secret mein abhi bhi PURANI (leaked) key hai. Tailscale se nayi key banao aur TS_AUTHKEY secret update karo (repo + environment + org secrets check karo)."
+          }
 
           $tsArgs = @(
             'up',
@@ -81,7 +88,7 @@ jobs:
             Write-Host $out
             if ($LASTEXITCODE -eq 0) { $ok = $true; break }
             if ($out -match 'invalid key') {
-              throw "Key Tailscale ne reject ki (expired/revoked/leaked). Nayi key banao aur TS_AUTHKEY secret update karo."
+              throw "Key Tailscale ne reject ki (expired/revoked/galat tailnet). Nayi key banao."
             }
             Write-Host "Attempt $i failed, retrying..."
             Start-Sleep -Seconds 5
