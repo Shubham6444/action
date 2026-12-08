@@ -1,0 +1,285 @@
+
+name: Clone
+
+on:
+  workflow_dispatch:
+
+jobs:
+  tailscale:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+
+      # 1. Creating notification
+      - name: Notify - Creating
+        shell: pwsh
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $data = @{
+            workflow = "Clone"
+            status = "creating"
+            message = "Windows runner creation started"
+            timestamp = (Get-Date).ToUniversalTime().ToString("o")
+          }
+
+          Invoke-RestMethod -Uri $env:WEBHOOK_URL `
+            -Method Post `
+            -ContentType "application/json" `
+            -Body ($data | ConvertTo-Json)
+
+      # 2. Checkout
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 3. Install Tailscale
+      - name: Install Tailscale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $msi = Join-Path $env:RUNNER_TEMP 'tailscale.msi'
+
+          Invoke-WebRequest `
+            -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' `
+            -OutFile $msi
+
+          $p = Start-Process msiexec.exe `
+            -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') `
+            -Wait -PassThru
+
+          if ($p.ExitCode -notin 0, 3010) {
+            throw "Tailscale installer failed: $($p.ExitCode)"
+          }
+
+          $exe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+
+          if (-not (Test-Path $exe)) {
+            throw "Tailscale executable not found"
+          }
+
+          "TAILSCALE_EXE=$exe" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $svc = Get-Service -Name Tailscale -ErrorAction Stop
+
+          if ($svc.Status -ne 'Running') {
+            Start-Service Tailscale
+          }
+
+          $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+
+          Write-Host "Tailscale installed successfully."
+
+      # 4. Generate dynamic password and enable RDP
+      - name: Generate Dynamic Password and Enable RDP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#$%!'
+          $bytes = New-Object byte[] 32
+
+          $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+          $rng.GetBytes($bytes)
+
+          $password = -join ($bytes | ForEach-Object {
+            $chars[[int]($_ % $chars.Length)]
+          })
+
+          $rng.Dispose()
+
+          Write-Output "::add-mask::$password"
+
+          "RDP_PASSWORD=$password" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          Set-ItemProperty `
+            -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+            -Name fDenyTSConnections -Value 0
+
+          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+
+          Set-Service -Name TermService -StartupType Automatic
+          Start-Service -Name TermService
+
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+
+          Set-LocalUser -Name 'runneradmin' -Password $secure
+
+          Write-Host "Dynamic RDP password generated."
+          Write-Host "RDP enabled."
+
+      # 5. Networking notification
+      - name: Notify - Networking
+        shell: pwsh
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: |
+          $data = @{
+            workflow = "Clone"
+            status = "networking"
+            message = "RDP configured; connecting to Tailscale"
+            timestamp = (Get-Date).ToUniversalTime().ToString("o")
+          }
+
+          Invoke-RestMethod -Uri $env:WEBHOOK_URL `
+            -Method Post `
+            -ContentType "application/json" `
+            -Body ($data | ConvertTo-Json)
+
+      # 6. Authenticate Tailscale
+      - name: Authenticate Tailscale
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (-not $env:TS_AUTHKEY) {
+            throw "TS_AUTHKEY secret is missing"
+          }
+
+          $key = $env:TS_AUTHKEY.Trim()
+
+          if ($key -notmatch '^tskey-auth-') {
+            throw "Invalid Tailscale auth key format"
+          }
+
+          $tsArgs = @(
+            'up',
+            "--auth-key=$key",
+            '--hostname=github-windows-lab',
+            '--unattended',
+            '--accept-dns=false'
+          )
+
+          $ok = $false
+
+          foreach ($i in 1..5) {
+            $out = & $env:TAILSCALE_EXE @tsArgs 2>&1 | Out-String
+
+            Write-Host $out
+
+            if ($LASTEXITCODE -eq 0) {
+              $ok = $true
+              break
+            }
+
+            if ($out -match 'invalid key') {
+              throw "Tailscale rejected the auth key"
+            }
+
+            Write-Host "Attempt $i failed. Retrying..."
+            Start-Sleep -Seconds 5
+          }
+
+          if (-not $ok) {
+            throw "Tailscale authentication failed"
+          }
+
+          $ip = (& $env:TAILSCALE_EXE ip -4).Trim()
+
+          if (-not $ip) {
+            throw "Tailscale IP not found"
+          }
+
+          "TAILSCALE_IP=$ip" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          Write-Host "Tailscale connected: $ip"
+
+      # 7. Completed notification with dynamic login details
+      - name: Notify - Completed
+        shell: pwsh
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          TAILSCALE_IP: ${{ env.TAILSCALE_IP }}
+          RDP_PASSWORD: ${{ env.RDP_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $data = @{
+            workflow = "Clone"
+            status = "completed"
+            ip = $env:TAILSCALE_IP
+            port = 3389
+            username = "runneradmin"
+            password = $env:RDP_PASSWORD
+            message = "RDP is ready"
+            timestamp = (Get-Date).ToUniversalTime().ToString("o")
+          }
+
+          Invoke-RestMethod -Uri $env:WEBHOOK_URL `
+            -Method Post `
+            -ContentType "application/json" `
+            -Body ($data | ConvertTo-Json)
+
+          Write-Host "RDP setup completed."
+
+      # 8. Keep alive and send heartbeat every 5 minutes
+      - name: Keep Alive - 5 Minute Heartbeat
+        shell: pwsh
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Write-Host "RDP lab is running."
+          Write-Host "Cancel workflow to stop."
+
+          while ($true) {
+
+            Start-Sleep -Seconds 300
+
+            $ip = (& $env:TAILSCALE_EXE ip -4).Trim()
+
+            $data = @{
+              workflow = "Clone"
+              status = "working"
+              ip = $ip
+              port = 3389
+              username = "runneradmin"
+              message = "Windows RDP lab is still running"
+              timestamp = (Get-Date).ToUniversalTime().ToString("o")
+            }
+
+            try {
+              Invoke-RestMethod -Uri $env:WEBHOOK_URL `
+                -Method Post `
+                -ContentType "application/json" `
+                -Body ($data | ConvertTo-Json)
+
+              Write-Host "$(Get-Date -Format 'HH:mm:ss') heartbeat sent | $ip"
+            }
+            catch {
+              Write-Warning "Webhook failed: $($_.Exception.Message)"
+            }
+          }
+
+      # 9. Failure notification
+      - name: Notify - Failed
+        if: failure()
+        shell: pwsh
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: |
+          $data = @{
+            workflow = "Clone"
+            status = "failed"
+            message = "A workflow step failed"
+            timestamp = (Get-Date).ToUniversalTime().ToString("o")
+          }
+
+          try {
+            Invoke-RestMethod -Uri $env:WEBHOOK_URL `
+              -Method Post `
+              -ContentType "application/json" `
+              -Body ($data | ConvertTo-Json)
+          }
+          catch {
+            Write-Warning "Failure notification could not be delivered"
+          }
