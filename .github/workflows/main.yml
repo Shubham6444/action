@@ -76,15 +76,19 @@ jobs:
           "TAILSCALE_EXE=$exe" |
             Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
-          $svc = Get-Service Tailscale
+          $svc = Get-Service -Name Tailscale -ErrorAction Stop
+
+          Set-Service -Name Tailscale -StartupType Automatic
 
           if ($svc.Status -ne 'Running') {
-            Start-Service Tailscale
+              Start-Service -Name Tailscale
           }
 
+          $svc = Get-Service -Name Tailscale
+
           $svc.WaitForStatus(
-            'Running',
-            [TimeSpan]::FromSeconds(30)
+              'Running',
+              [TimeSpan]::FromSeconds(30)
           )
 
           Write-Host "Tailscale background service is running."
