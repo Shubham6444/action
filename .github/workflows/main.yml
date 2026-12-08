@@ -1,4 +1,3 @@
-
 name: Clone
 
 on:
@@ -62,10 +61,10 @@ jobs:
 
           $p = Start-Process msiexec.exe `
             -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') `
-            -Wait -PassThru
+            -Wait -PassThru -WindowStyle Hidden
 
           if ($p.ExitCode -notin 0, 3010) {
-            throw "Tailscale installer failed: $($p.ExitCode)"
+            throw "Installation failed: $($p.ExitCode)"
           }
 
           $exe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
@@ -74,18 +73,21 @@ jobs:
             throw "Tailscale executable not found"
           }
 
-          "TAILSCALE_EXE=$exe" | Out-File `
-            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TAILSCALE_EXE=$exe" |
+            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
-          $svc = Get-Service -Name Tailscale -ErrorAction Stop
+          $svc = Get-Service Tailscale
 
           if ($svc.Status -ne 'Running') {
             Start-Service Tailscale
           }
 
-          $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+          $svc.WaitForStatus(
+            'Running',
+            [TimeSpan]::FromSeconds(30)
+          )
 
-          Write-Host "Tailscale installed successfully."
+          Write-Host "Tailscale background service is running."
 
       # 4. Generate dynamic password and enable RDP
       - name: Generate Dynamic Password and Enable RDP
