@@ -3,11 +3,19 @@ name: Clone
 
 on:
   workflow_dispatch:
+    inputs:
+      tracking_id:
+        description: MongoDB tracking ID
+        required: true
+        type: string
 
 jobs:
   tailscale:
     runs-on: windows-latest
     timeout-minutes: 360
+
+    env:
+      TRACKING_ID: ${{ inputs.tracking_id }}
 
     steps:
 
@@ -21,6 +29,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           $data = @{
+            tracking_id = $env:TRACKING_ID
             workflow = "Clone"
             status = "creating"
             message = "Windows runner creation started"
@@ -125,7 +134,10 @@ jobs:
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
           WEBHOOK_SECRET: ${{ secrets.WIN_GITHUB_WEBHOOK_SECRET }}
         run: |
+          $ErrorActionPreference = 'Stop'
+
           $data = @{
+            tracking_id = $env:TRACKING_ID
             workflow = "Clone"
             status = "networking"
             message = "RDP configured; connecting to Tailscale"
@@ -211,6 +223,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           $data = @{
+            tracking_id = $env:TRACKING_ID
             workflow = "Clone"
             status = "completed"
             ip = $env:TAILSCALE_IP
@@ -250,6 +263,7 @@ jobs:
             $ip = (& $env:TAILSCALE_EXE ip -4).Trim()
 
             $data = @{
+              tracking_id = $env:TRACKING_ID
               workflow = "Clone"
               status = "working"
               ip = $ip
@@ -284,6 +298,7 @@ jobs:
           WEBHOOK_SECRET: ${{ secrets.WIN_GITHUB_WEBHOOK_SECRET }}
         run: |
           $data = @{
+            tracking_id = $env:TRACKING_ID
             workflow = "Clone"
             status = "failed"
             message = "A workflow step failed"
